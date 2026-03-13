@@ -1,0 +1,246 @@
+================================================================================
+AUTH0 MULTI-PORTAL DEMO - UNDESIRABLE SCENARIOS & ITERATION HISTORY
+================================================================================
+
+This document catalogs the undesirable user flows encountered during development,
+the approaches attempted to solve them, and why each approach fell short.
+
+================================================================================
+SCENARIO 1: PARTNER-ONLY USER COULD ACCESS CUSTOMER PORTAL WHILE LOGGED IN
+================================================================================
+
+UNDESIRABLE FLOW:
+  1. User demo@atko.email is configured as partner-only (portal_type: "partner")
+  2. User logs into Partner Portal successfully
+  3. User navigates to Customer Portal (localhost:3001)
+  4. User is STILL LOGGED IN and can access all routes in Customer Portal
+  5. User can see dashboard, profile, and other protected content
+
+WHY THIS IS BAD:
+  Partner-only users should NOT be able to access Customer Portal at all,
+  even if they have an active session. The portals should be segregated.
+
+ATTEMPTED APPROACH:
+  - Store portal_type and allowed_portals in user app_metadata
+  - Post-login Action reads metadata and sets custom claims in token
+  - Client-side PortalRedirectHandler checks claims and redirects if needed
+
+WHY IT FELL SHORT:
+  With shared SSO on the same Auth0 tenant, being logged into one portal
+  means you're logged into both. The token is valid for any app on the tenant.
+  There's no way to be "logged into Partner but not Customer" with this setup.
+
+
+================================================================================
+SCENARIO 2: "SWITCH TO PORTAL" BUTTON VISIBLE TO UNAUTHORIZED USERS
+================================================================================
+
+UNDESIRABLE FLOW:
+  1. User demo@atko.email (partner-only) is logged into Partner Portal
+  2. Navbar shows "Switch to Customer Portal" button
+  3. User clicks the button and navigates to Customer Portal
+  4. User appears logged in on Customer Portal (due to SSO)
+
+WHY THIS IS BAD:
+  Users should not see navigation options to portals they cannot access.
+  The UI should reflect their actual permissions.
+
+ATTEMPTED APPROACH:
+  - Check allowed_portals claim in the Navbar component
+  - Only show "Switch" button if user has access to the other portal
+
+WHY IT FELL SHORT:
+  This was a UI fix but didn't address the underlying access control problem.
+  Even hiding the button, users could still navigate directly via URL.
+
+
+================================================================================
+SCENARIO 3: BROWSER AUTO-REDIRECTED EVEN WHEN USER WAS LOGGED OUT
+================================================================================
+
+UNDESIRABLE FLOW:
+  1. User tests the portal redirect functionality
+  2. User logs out of both portals
+  3. User types localhost:3001 in browser and presses Enter
+  4. Browser IMMEDIATELY redirects to localhost:3002
+  5. User cannot access Customer Portal homepage AT ALL
+  6. DevTools only shows localhost:3002 in storage (never reached 3001)
+
+WHY THIS IS BAD:
+  Logged-out users should be able to visit any portal's public pages.
+  The redirect behavior was persisting beyond the authenticated session.
+
+ATTEMPTED APPROACH:
+  - PortalRedirectHandler component checks for redirect_to claim in user object
+  - If claim exists, redirect to the specified portal URL
+
+WHY IT FELL SHORT:
+  Multiple factors caused persistent redirects:
+  a) Auth0 SDK cached tokens in localStorage (cacheLocation: "localstorage")
+  b) SSO session cookie caused silent re-authentication on page load
+  c) Browser may have cached the redirect behavior itself
+  d) The redirect handler fired whenever isAuthenticated became true,
+     including on restored/cached sessions, not just fresh logins
+
+
+================================================================================
+SCENARIO 4: SILENT SSO RE-AUTH TRIGGERED UNWANTED REDIRECTS
+================================================================================
+
+UNDESIRABLE FLOW:
+  1. User logs into Customer Portal as partner-only user
+  2. Redirect handler sends them to Partner Portal (correct behavior)
+  3. User logs out of Partner Portal
+  4. User visits Customer Portal homepage
+  5. Auth0 SDK detects SSO session, silently re-authenticates
+  6. Token contains redirect_to claim from original login context
+  7. User is redirected to Partner Portal AGAIN without clicking Login
+  8. This creates a loop where user can never see Customer Portal
+
+WHY THIS IS BAD:
+  Users should be able to browse public pages of any portal when logged out.
+  Silent SSO should not trigger access control redirects.
+
+ATTEMPTED APPROACH:
+  - Add sessionStorage flag (auth_login_initiated) set when user clicks Login
+  - Only perform redirect if flag is present AND redirect_to claim exists
+  - Clear flag after redirect or on page load
+
+WHY IT FELL SHORT:
+  This helped but was fragile:
+  - Session storage is per-tab, so behavior varied across tabs
+  - The flag could get out of sync with actual auth state
+  - Still required client-side logic to manage access control
+
+
+================================================================================
+SCENARIO 5: USER REDIRECTED TO CORRECT PORTAL BUT NOT LOGGED IN
+================================================================================
+
+UNDESIRABLE FLOW:
+  1. User goes to Customer Portal, clicks Login
+  2. User authenticates as demo@atko.email (partner-only)
+  3. Auth0 denies access (user not in Customers organization)
+  4. Customer Portal detects error, redirects to Partner Portal
+  5. User arrives at Partner Portal but is NOT logged in
+  6. User must click Login button again
+  7. User must enter credentials AGAIN
+
+WHY THIS IS BAD:
+  The user already authenticated successfully (credentials were valid).
+  They should arrive at the correct portal already logged in, not have to
+  re-enter credentials. This creates a poor user experience.
+
+ATTEMPTED APPROACH (Initial):
+  - Detect org access denied error in URL params
+  - Redirect to other portal URL: window.location.href = PARTNER_PORTAL_URL
+  - Assume SSO session would auto-login on the other portal
+
+WHY IT FELL SHORT:
+  Simply redirecting to the other portal URL doesn't trigger authentication.
+  The user lands on the public homepage, not in an authenticated state.
+  The SSO session exists but the app doesn't know to use it.
+
+ATTEMPTED APPROACH (Improved):
+  - Redirect with auto_login=true query parameter
+  - Target portal detects this param and calls loginWithRedirect()
+  - Auth0 sees SSO session and completes login without showing login page
+
+STATUS:
+  This is the current implementation - testing in progress.
+
+
+================================================================================
+SCENARIO 6: SEPARATE DATABASE CONNECTIONS WOULD CREATE CHICKEN-AND-EGG PROBLEM
+================================================================================
+
+UNDESIRABLE FLOW (Hypothetical - discussed but not implemented):
+  1. Create separate database connections: customer-db and partner-db
+  2. Customer Portal only allows customer-db connection
+  3. Partner Portal only allows partner-db connection
+  4. User visits Customer Portal and clicks Login
+  5. App needs to specify which connection to use
+  6. But app doesn't know which connection the user belongs to
+  7. User hasn't logged in yet, so we can't check their profile
+
+WHY THIS IS BAD:
+  The application would need to know the user's connection membership
+  BEFORE the user logs in - which is impossible without additional steps
+  like identifier-first login (enter email, then determine connections).
+
+DISCUSSED APPROACH:
+  - Use identifier-first login: user enters email first
+  - App queries Auth0 to find which connections have that email
+  - App then initiates login with the correct connection
+
+WHY WE DIDN'T USE IT:
+  - Adds complexity and extra steps for the user
+  - Requires custom UI for identifier-first flow
+  - Users with access to both portals would need accounts in both databases
+  - Auth0 Organizations provide a cleaner solution
+
+
+================================================================================
+FINAL APPROACH: AUTH0 ORGANIZATIONS
+================================================================================
+
+After iterating through the above scenarios, we settled on Auth0 Organizations:
+
+ARCHITECTURE:
+  - Two organizations: "Customers" and "Partners"
+  - Users are members of one or both organizations
+  - Each app requires login through its specific organization
+  - Auth0 denies access at the platform level if user isn't in the org
+
+BENEFITS:
+  - Access control happens at Auth0, not in client-side code
+  - No tokens issued for unauthorized portal access
+  - Clear separation of concerns
+  - Users can belong to multiple orgs for dual access
+  - Single user identity (no duplicate accounts)
+
+REMAINING CHALLENGE:
+  When a user is denied org access, redirect them to the correct portal
+  AND have them arrive logged in (via SSO + auto_login trigger).
+
+
+================================================================================
+SUMMARY: EVOLUTION OF APPROACHES
+================================================================================
+
+APPROACH 1: App Metadata + Client-Side Redirects
+  Problem: SSO means logged into one = logged into both
+
+APPROACH 2: Session Flags to Prevent Redirect Loops
+  Problem: Fragile, state management issues, still client-side
+
+APPROACH 3: Auth0 Action with api.access.deny()
+  Problem: User sees error page, poor UX, no auto-redirect
+
+APPROACH 4: Auth0 Organizations (Current)
+  Solution: Server-side access control + client-side redirect with auto_login
+  Status: Implemented and testing
+
+
+================================================================================
+KEY LEARNINGS
+================================================================================
+
+1. Client-side access control is inherently flawed when SSO is involved.
+   The server/IdP should be the gatekeeper, not the application.
+
+2. Auth0's SSO session persists across apps on the same tenant. This is
+   a feature, not a bug - but it means access control must happen earlier
+   in the flow (at the Auth0 level).
+
+3. Token caching (localStorage) and silent authentication can cause
+   unexpected behavior. Always account for restored sessions.
+
+4. When redirecting users between apps, you must explicitly trigger
+   authentication on the target app - SSO doesn't auto-login without
+   an auth request.
+
+5. Auth0 Organizations provide the cleanest multi-tenant/multi-portal
+   access control pattern.
+
+================================================================================

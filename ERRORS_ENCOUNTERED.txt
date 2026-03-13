@@ -1,0 +1,199 @@
+================================================================================
+AUTH0 MULTI-PORTAL DEMO - ERRORS ENCOUNTERED DURING DEVELOPMENT
+================================================================================
+
+This document catalogs all errors encountered during the development of the
+Auth0 multi-portal routing demo, including their causes and resolutions.
+
+================================================================================
+1. AUTH0 CLI AUTHENTICATION ERROR
+================================================================================
+
+ERROR MESSAGE:
+  "Failed to fetch access token using client credentials: failed to retrieve
+   client secret from keyring: secret not found in keyring"
+
+SCENARIO:
+  Attempting to use the Auth0 CLI to create applications after the CLI session
+  had expired or the keyring had lost the stored credentials.
+
+CAUSE:
+  The Auth0 CLI stores client secrets in the system keyring. If the secret is
+  rotated, deleted, or the keyring is cleared, the CLI cannot authenticate.
+
+RESOLUTION:
+  Re-authenticate using:
+  auth0 login --domain <tenant> --client-id <id> --client-secret <secret>
+
+
+================================================================================
+2. INSUFFICIENT SCOPE ERROR
+================================================================================
+
+ERROR MESSAGE:
+  "403 Forbidden: Insufficient scope, expected any of: create:clients"
+
+SCENARIO:
+  Attempting to create Auth0 applications using a Machine-to-Machine (M2M)
+  application that did not have the required Management API scopes.
+
+CAUSE:
+  The M2M application used for CLI authentication was not granted the
+  `create:clients` scope in the Auth0 Management API settings.
+
+RESOLUTION:
+  Either:
+  a) Add required scopes to the M2M app in Auth0 Dashboard > APIs >
+     Auth0 Management API > Machine to Machine Applications
+  b) Use a different M2M application that has full Management API access
+
+
+================================================================================
+3. ACTION MALFORMED ERROR
+================================================================================
+
+ERROR MESSAGE:
+  "ACTION_MALFORMED: Invalid action code"
+
+URL EXAMPLE:
+  http://localhost:3001/?error=access_denied&error_description=ACTION_MALFORMED%3A%20Invalid%20action%20code
+
+SCENARIO:
+  After deploying a post-login Action, users attempting to log in received
+  this error instead of completing authentication.
+
+CAUSE:
+  The Action code contained a syntax error. Specifically, the `!` character
+  in `!allowedPortals.includes(currentPortal)` was incorrectly escaped as
+  `\\!` when passed through the CLI, resulting in invalid JavaScript.
+
+RESOLUTION:
+  Fixed by using `allowedPortals.indexOf(currentPortal) === -1` instead of
+  `!allowedPortals.includes()`, and deploying via direct API call with
+  properly escaped JSON.
+
+
+================================================================================
+4. ORGANIZATION PARAMETER NOT ALLOWED
+================================================================================
+
+ERROR MESSAGE:
+  "parameter organization is not allowed for this client"
+
+URL EXAMPLE:
+  http://localhost:3001/?error=invalid_request&error_description=parameter%20organization%20is%20not%20allowed%20for%20this%20client
+
+SCENARIO:
+  After configuring the React apps to pass an `organization` parameter in the
+  Auth0 authorization request, login attempts failed immediately.
+
+CAUSE:
+  The Auth0 Applications (Customer Portal and Partner Portal) were not
+  configured to allow or require organization-based login.
+
+RESOLUTION:
+  Updated both applications via the Management API:
+
+  auth0 api patch "clients/<client_id>" --data '{
+    "organization_usage": "require",
+    "organization_require_behavior": "no_prompt"
+  }'
+
+
+================================================================================
+5. USER NOT PART OF ORGANIZATION (Access Denied)
+================================================================================
+
+ERROR MESSAGE:
+  "user auth0|69b1da62ad494ffc4e49ef2b is not part of the org_aliQe0zX39boKRHr
+   organization"
+
+URL EXAMPLE:
+  http://localhost:3001/?error=access_denied&error_description=user%20auth0%7C69b1da62ad494ffc4e49ef2b%20is%20not%20part%20of%20the%20org_aliQe0zX39boKRHr%20organization
+
+SCENARIO:
+  User `demo@atko.email` (a partner-only user) attempted to log into the
+  Customer Portal, which requires membership in the "Customers" organization.
+
+CAUSE:
+  This is EXPECTED BEHAVIOR when using Auth0 Organizations for access control.
+  The user was only a member of the "Partners" organization, not "Customers".
+
+RESOLUTION:
+  This error is handled by the application's OrgAccessHandler component, which
+  detects the error and redirects the user to the Partner Portal with an
+  `auto_login=true` parameter to trigger automatic SSO login.
+
+  Organization Membership:
+  - demo@atko.email: Partners org only
+  - rory.mccrory@atko.email: Both Customers and Partners orgs
+
+
+================================================================================
+6. BROWSER CACHE REDIRECT LOOP
+================================================================================
+
+ERROR MESSAGE:
+  No explicit error - browser automatically redirected from localhost:3001
+  to localhost:3002 before page could load.
+
+SCENARIO:
+  After testing portal redirects, the browser would immediately redirect
+  from Customer Portal (3001) to Partner Portal (3002) even when logged out,
+  without showing any page content.
+
+CAUSE:
+  Multiple factors contributed:
+  a) Auth0 SDK caching tokens in localStorage
+  b) SSO session causing silent re-authentication
+  c) Browser caching the redirect behavior
+  d) The redirect handler firing on cached/restored auth state
+
+RESOLUTION:
+  1. Clear browser data for localhost (localStorage, sessionStorage, cookies)
+  2. Updated redirect logic to only trigger on explicit login attempts
+     (using sessionStorage flag `auth_login_initiated`)
+  3. Eventually resolved by using Auth0 Organizations, which handles
+     access control at the Auth0 level rather than client-side redirects
+
+
+================================================================================
+SUMMARY: ERROR TYPES BY CATEGORY
+================================================================================
+
+CONFIGURATION ERRORS:
+  - Insufficient scope (M2M app permissions)
+  - Organization parameter not allowed (app not configured for orgs)
+
+AUTHENTICATION ERRORS:
+  - CLI keyring/secret not found (expired session)
+  - User not part of organization (access control working correctly)
+
+CODE/DEPLOYMENT ERRORS:
+  - Action malformed (syntax error from improper escaping)
+
+CLIENT-SIDE ISSUES:
+  - Browser cache redirect loop (cached state + redirect logic)
+
+
+================================================================================
+LESSONS LEARNED
+================================================================================
+
+1. When using Auth0 CLI, ensure the M2M app has all required Management API
+   scopes before starting development.
+
+2. When deploying Actions via CLI or API, be careful with character escaping.
+   Test the Action in the Auth0 Dashboard first if possible.
+
+3. Auth0 Organizations provide cleaner access control than client-side
+   redirect logic - access is denied at the Auth0 level before a token
+   is ever issued.
+
+4. When implementing client-side redirects, use flags to prevent redirect
+   loops and always account for cached authentication state.
+
+5. Browser caching can cause unexpected behavior during development -
+   test in incognito windows or clear site data frequently.
+
+================================================================================
